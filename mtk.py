@@ -354,6 +354,22 @@ def main():
 
     args = parser.parse_args()
 
+    # Nested subparsers re-declare the global option groups via parents=[base];
+    # argparse copies the sub-namespace (with DEFAULT values) back over the main
+    # namespace, silently resetting global options given BEFORE the subcommand
+    # (e.g. "mtk.py --loader X --preloader Y --auth Z da ramtest" ran with
+    # loader=None/preloader=None/auth=None and silently picked the default DA).
+    # Re-parse the raw argv with the base parser (options only, subcommand words
+    # and subparser-only options are left as unknown extras; "last occurrence
+    # wins" matches single-level argparse semantics) and re-apply the global
+    # options over whatever the nested subparsers clobbered.
+    try:
+        global_args, _ = base.parse_known_args(sys.argv[1:])
+        for key, value in vars(global_args).items():
+            setattr(args, key, value)
+    except Exception:
+        pass
+
     if not args.cmd:
         parser.print_help()
         sys.exit(0)
