@@ -63,6 +63,35 @@ class DA:
         for _ in range(self.entry_region_count):
             entry_tmp = EntryRegion(sh.bytes(20))
             self.region.append(entry_tmp)
+        if old_ldr and self.entry_region_count == 0 and len(data) >= 0x14 + 20:
+            # AllInOne v5-паки (SPFT, напр. DA_6765_6785_6768_6885_6853.bin, 2020+)
+            # содержат sw_version после hw_version: swver@+0x08, pagesize@+0x0C,
+            # region_count@+0x12 (u16), таблица регионов @+0x14 (по 20 байт).
+            # Старый парсер пропускает sw_version и читает count на +0x0E —
+            # получает 0 и грузит не тот stage1. Перепарс с валидацией:
+            alt = structhelper_io(data)
+            alt_magic = alt.short(); alt_hw = alt.short(); alt_sub = alt.short()
+            alt_hwver = alt.short(); alt_swver = alt.short(); alt_pad = alt.short()
+            alt_pagesize = alt.short(); alt_pad2 = alt.short()
+            alt_index = alt.short(); alt_count = alt.short()
+            if 1 <= alt_count <= 6:
+                regions = []
+                ok = True
+                for _ in range(alt_count):
+                    entry_tmp = EntryRegion(alt.bytes(20))
+                    regions.append(entry_tmp)
+                for r in regions:
+                    if r.m_buf is None or r.m_len is None or r.m_buf + r.m_len > 0x400000:
+                        ok = False
+                if ok:
+                    self.hw_code = alt_hw
+                    self.hw_sub_code = alt_sub
+                    self.hw_version = alt_hwver
+                    self.sw_version = alt_swver
+                    self.pagesize = alt_pagesize
+                    self.entry_region_index = alt_index
+                    self.entry_region_count = alt_count
+                    self.region = regions
         self.old_ldr = old_ldr
 
     def setfilename(self, loaderfilename: str):
