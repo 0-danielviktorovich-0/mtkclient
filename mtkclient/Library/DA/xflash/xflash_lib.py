@@ -273,6 +273,55 @@ class DAXFlash(metaclass=LogBase):
                 self.error(f"Error on sending emi: {self.eh.status(status)}")
         return False
 
+    def cmd_ram_test(self, start_addr=0x40000000, length=0x1000000,
+                     test_items=0, pattern=0, display=True, maxtimeout=300000):
+        """CTRL_RAM_TEST (0x0E0002) — встроенный memory-test stage1 V5 XFLASH DA.
+
+        Команда существует ТОЛЬКО в фазе stage1 (до boot_to stage2); вызывается
+        между send_emi() ("DRAM setup passed") и прыжком в stage2.
+        Аргументы (56 байт, реконструкция по дизасму handler 0x244D):
+          +0x00 u8 test_items, +0x04 u32 pattern, +0x08 u64 start_addr,
+          +0x10 u64 length, +0x18 32 нулевых байта.
+        DA тестирует write/compare по 16 МБ чанкам; 0 в финальном статусе = PASS.
+        Включается env-флагом MTK_RAMTEST (не влияет на обычные сессии).
+        """
+        if self.xsend(self.cmd.CTRL_RAM_TEST):
+            status = self.status()
+            if status == 0:
+                if display:
+                    self.info(f"RAM test: addr={hex(start_addr)} len={hex(length)}")
+                arg = pack("<B3xIQQ32x", test_items & 0xFF, pattern, start_addr, length)
+                pkt = pack("<III", self.cmd.MAGIC, self.data_type.DT_PROTOCOL_FLOW, len(arg))
+                if not (self.usbwrite(pkt) and self.usbwrite(arg)):
+                    self.error("RAM test: failed to send argument struct")
+                    return False
+                while True:
+                    hdr = self.usbread(4 + 4 + 4, maxtimeout=maxtimeout)
+                    if hdr is None or len(hdr) < 12:
+                        self.error("RAM test: no response from DA")
+                        return False
+                    magic, dtype, dlen = unpack("<III", hdr)
+                    if magic != self.cmd.MAGIC:
+                        self.error(f"RAM test: bad magic {hex(magic)}")
+                        return False
+                    data = self.usbread(dlen, maxtimeout=maxtimeout) if dlen else b""
+                    if dtype == self.data_type.DT_MESSAGE:
+                        if display and data:
+                            self.info("DA log: " + data.decode(errors="replace").strip())
+                        self.ack(rstatus=False)
+                        continue
+                    result = unpack("<I", data[:4])[0] if len(data) >= 4 else 0xFFFFFFFF
+                    if display:
+                        if result == 0:
+                            self.info("RAM test PASSED")
+                        else:
+                            self.error(f"RAM test FAILED: result=0x{result:08X}")
+                    return result == 0
+            else:
+                self.error(f"RAM test rejected by DA: {self.eh.status(status)} "
+                           "(0xC0010004 = unknown cmd: не та фаза или не тот DA?)")
+        return False
+
     def send_data(self, data):
         pkt2 = pack("<III", self.cmd.MAGIC, self.data_type.DT_PROTOCOL_FLOW, len(data))
         if self.usbwrite(pkt2):
@@ -1156,6 +1205,10 @@ class DAXFlash(metaclass=LogBase):
                     if not self.send_emi(self.daconfig.emi):
                         return False
                     self.info("Sending emi data succeeded.")
+                    if os.environ.get("MTK_RAMTEST"):
+                        if not self.cmd_ram_test():
+                            self.error("RAM test requested and failed.")
+                            return False
             elif connagent == b"preloader":
                 stage = 1
             if stage == 1:
