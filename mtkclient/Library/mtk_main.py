@@ -736,6 +736,12 @@ class Main(metaclass=LogBase):
                     mtk.config.iot = self.args.iot
             except Exception:
                 pass
+            if cmd == "da" and getattr(self.args, "subcmd", None) == "ramtest":
+                # CTRL_RAM_TEST (0x0E0002) принимается только stage1 xflash DA и
+                # должен уйти из upload_da() ДО boot_to(stage2) — после connect
+                # уже поздно (upload_da завершится до handle_da_cmds). Роутим
+                # CLI-запрос на встроенный тест stage1 тем же путём, что и env.
+                os.environ.setdefault("MTK_RAMTEST", "1")
             mtk = da_handler.connect(mtk, directory)
             if mtk is not None:
                 mtk = da_handler.configure_da(mtk)

@@ -500,7 +500,10 @@ class DAloader(metaclass=LogBase):
         if self.flashmode == DAmodes.XML:
             return self.xmlft.ram_test(function=function, start_address=start_address,
                                        length=length, repeat=repeat)
-        self.error("Device is not in xml mode, cannot run ram test cmd.")
+        self.error("Device is not in xml mode, cannot run ram test cmd. "
+                   "For the xflash stage1 built-in DRAM test (CTRL_RAM_TEST) "
+                   "use `da ramtest` / MTK_RAMTEST=1: it runs during DA upload, "
+                   "before boot to stage2.")
         return False
 
     def dram_repair(self, param_file: str = "D:/dram.info", mem_offset: int = 0x10000,
