@@ -273,35 +273,50 @@ class DAXFlash(metaclass=LogBase):
                 self.error(f"Error on sending emi: {self.eh.status(status)}")
         return False
 
-    def cmd_ram_test(self, start_addr=0x40000000, length=0x1000000,
+    def cmd_ram_test(self, start_addr=0, length=0xA00000,
                      test_method=1, pattern=0xA5A5A5A5, device=3, io=2,
         display=True, maxtimeout=300000):
         """CTRL_RAM_TEST (0x0E0002) — встроенный memory-test stage1 V5 XFLASH DA.
 
         Команда существует ТОЛЬКО в фазе stage1 (до boot_to stage2); вызывается
         между send_emi() ("DRAM setup passed") и прыжком в stage2.
-        Аргументы (56 байт) = FlashTool_MemoryTest_Arg из SPFT (flashtool_api.h):
-          +0x00 u32 m_memory_device (HW_MemoryType_E: 3=EXT_DRAM)
-          +0x08 u64 m_start_addr, +0x10 u64 m_size
-          +0x18 u32 m_memory_io (2=32BIT), +0x1C u32 m_test_method
-          (1=PATTERN_TEST, 2=INC_DEC), +0x20 u32 m_test_pattern
-          +0x24 хвост: колбэки/stopflag (хост-сайд, в DA нули).
-        DA тестирует write/compare по 16 МБ чанкам; 0 в финальном статусе = PASS.
+
+        Wire-формат (восстановлен из SPFT 5.2228 libflashtoolEx.so —
+        device_instance::memory_test 0x1f1b5c / device_instance::device_control
+        0x1cac5a / data_mux::send_exactly 0x206c0a — и из дизасма DA stage1
+        6785_stage1_full.bin, handler devc_ctrl_ram_test @0x20244C):
+          1) фрейм [MAGIC, DT_PROTOCOL_FLOW, 4] + u32 0x010009 (DEVICE_CTRL)
+             -> status-фрейм, ждать 0;
+          2) фрейм [MAGIC, DT_PROTOCOL_FLOW, 4] + u32 0x0E0002 (CTRL_RAM_TEST)
+             -> status-фрейм, ждать 0;
+          3) фрейм [MAGIC, DT_PROTOCOL_FLOW, 0x38] + 56-байтный аргумент ЦЕЛИКОМ
+             (command_buffer::copy_in(src,0x38,0); чек-сумм и паддинга нет);
+          4) читать фреймы: DA шлёт DT_MESSAGE-лог (буфер теста 0x200 через
+             ctx->send, dtype=2), затем финальный status-фрейм: 0 = PASS.
+        Аргумент — НЕ FlashTool_MemoryTest_Arg хоста, а partition_parameter_struct
+        DA-стороны (handler читает ровно 56 байт: ctx->recv(buf,&56)):
+          +0x00 u32 0 (storage), +0x04 u32 0 (section),
+          +0x08 u64 start, +0x10 u64 size, +0x18..+0x38 нули.
+        ВАЖНО: start — это СМЕЩЕНИЕ от базы DRAM 0x40000000, а не абсолютный
+        адрес: тестовая функция DA (0x217D6C) сама прибавляет 0x40000000
+        (adds.w r2, r6, #0x40000000 @0x217DC8) и валидирует start+size против
+        лимита DRAM из [0x119160]. SPFT для new-arch чипов зовёт тест только в
+        auto-режиме с addr=0/len=0 (MemoryTestWidget.cpp:
+        "for new arch chip, only support dram flip test", addr=0; len режется
+        до 0xA00000 на вызов и итерируется). Прошлый прогон с абсолютным
+        0x40000000 уводил тест на 0x80000000 и валил DA (USBError(5) на чтении).
+        test_method/pattern/device/io в провод не идут (DA игнорирует) —
+        оставлены в сигнатуре для совместимости вызовов.
         Включается env-флагом MTK_RAMTEST (не влияет на обычные сессии).
-        Отправка = DEVICE_CTRL → CTRL_RAM_TEST → arg (0x0E-семейство ходит
-        как субкоманды DEVICE_CTRL, как READ_REGISTER 0x0E0003).
         """
         if display:
-            self.info(f"RAM test: addr={hex(start_addr)} len={hex(length)} "
-                      f"device={device} io={io} method={test_method} pattern={hex(pattern)}")
-        arg = pack("<I4xQQIII20x", device, start_addr, length, io, test_method, pattern)
+            self.info(f"RAM test: offset={hex(start_addr)} len={hex(length)} "
+                      f"(abs={hex(0x40000000 + start_addr)})")
+        # SPFT: memset 0x38; [0]=0; [8]=start; [0x10]=size — остальное нули.
+        arg = pack("<IIQQ32x", 0, 0, start_addr, length)
         status = [0]
-        # Рукопожатие DEVICE_CTRL вручную. Факт: send_param шлёт БАЙТ-В-БАЙТ тот же
-        # фрейм [MAGIC, FLOW, len]+arg (см. send_param выше), «двойного фрейминга»
-        # там нет — EIO воспроизводится в обоих вариантах. Оставлен ручной путь,
-        # чтобы явно контролировать статусы каждого шага и НЕ съедать статус
-        # после аргумента (send_param вызвал бы status() и сместил бы чтение
-        # результата; точный wire-формат аргумента — см. /tmp/da-re-6785).
+        # Рукопожатие DEVICE_CTRL вручную (идентично SPFT device_control):
+        # send(0x010009,4) -> status -> send(0x0E0002,4) -> status -> send(buf).
         if not self.xsend(self.cmd.DEVICE_CTRL):
             self.error("RAM test: DEVICE_CTRL send failed")
             return False
@@ -341,6 +356,12 @@ class DAXFlash(metaclass=LogBase):
                     except AttributeError:
                         pass
                 self.ack(rstatus=False)
+                continue
+            # Флоу-фрейм длиной >4 — дамп лог-буфера теста (0x200) через
+            # ctx->send; финальный результат — только 4-байтный флоу-фрейм.
+            if dlen > 4:
+                if display and data:
+                    self.info("DA log: " + data.decode(errors="replace").strip())
                 continue
             result = unpack("<I", data[:4])[0] if len(data) >= 4 else 0xFFFFFFFF
             if display:
