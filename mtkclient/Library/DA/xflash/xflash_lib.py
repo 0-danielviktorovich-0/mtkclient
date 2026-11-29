@@ -274,7 +274,8 @@ class DAXFlash(metaclass=LogBase):
         return False
 
     def cmd_ram_test(self, start_addr=0x40000000, length=0x1000000,
-                     test_items=0, pattern=0, display=True, maxtimeout=300000):
+                     test_method=1, pattern=0xA5A5A5A5, device=3, io=2,
+        display=True, maxtimeout=300000):
         """CTRL_RAM_TEST (0x0E0002) — встроенный memory-test stage1 V5 XFLASH DA.
 
         Команда существует ТОЛЬКО в фазе stage1 (до boot_to stage2); вызывается
