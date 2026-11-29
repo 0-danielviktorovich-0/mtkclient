@@ -296,8 +296,12 @@ class DAXFlash(metaclass=LogBase):
                       f"device={device} io={io} method={test_method} pattern={hex(pattern)}")
         arg = pack("<I4xQQIII20x", device, start_addr, length, io, test_method, pattern)
         status = [0]
-        # Рукопожатие DEVICE_CTRL вручную: send_param оборачивает параметр в
-        # пактет-фрейминг, а DA ждёт СЫРОЙ фрейм [MAGIC, FLOW, len]+arg.
+        # Рукопожатие DEVICE_CTRL вручную. Факт: send_param шлёт БАЙТ-В-БАЙТ тот же
+        # фрейм [MAGIC, FLOW, len]+arg (см. send_param выше), «двойного фрейминга»
+        # там нет — EIO воспроизводится в обоих вариантах. Оставлен ручной путь,
+        # чтобы явно контролировать статусы каждого шага и НЕ съедать статус
+        # после аргумента (send_param вызвал бы status() и сместил бы чтение
+        # результата; точный wire-формат аргумента — см. /tmp/da-re-6785).
         if not self.xsend(self.cmd.DEVICE_CTRL):
             self.error("RAM test: DEVICE_CTRL send failed")
             return False
@@ -327,8 +331,15 @@ class DAXFlash(metaclass=LogBase):
                 return False
             data = self.usbread(dlen, maxtimeout=maxtimeout) if dlen else b""
             if dtype == self.data_type.DT_MESSAGE:
-                if display and data:
-                    self.info("DA log: " + data.decode(errors="replace").strip())
+                if data:
+                    msg = data.decode(errors="replace").strip()
+                    if display and msg:
+                        self.info("DA log: " + msg)
+                    try:
+                        # как в xml_lib.xread (xml_lib.py:128-133): лог DA в uartlog
+                        self.mtk.config.uartlog.append(msg)
+                    except AttributeError:
+                        pass
                 self.ack(rstatus=False)
                 continue
             result = unpack("<I", data[:4])[0] if len(data) >= 4 else 0xFFFFFFFF
@@ -336,7 +347,13 @@ class DAXFlash(metaclass=LogBase):
                 if result == 0:
                     self.info("RAM test PASSED")
                 else:
-                    self.error(f"RAM test FAILED: result=0x{result:08X}")
+                    # SPFT: результат Richer, чем код — FlashTool_MemoryTest_Result
+                    # (flashtool_api.h:862-877) несёт m_ret и m_fail_addr;
+                    # STATUS_DRAM_TEST_FAILED = 0xC004000A (SPFT mtk_status.h:755).
+                    # Этот DA (2020) может вернуть и адрес сбоя, не код — печатаем
+                    # оба прочтения (FINDINGS.md /tmp/da-re-6785).
+                    self.error(f"RAM test FAILED: result=0x{result:08X} "
+                               f"({self.eh.status(result)})")
             return result == 0
 
     def send_data(self, data):
@@ -1222,7 +1239,26 @@ class DAXFlash(metaclass=LogBase):
                     if not self.send_emi(self.daconfig.emi):
                         return False
                     self.info("Sending emi data succeeded.")
-                    if os.environ.get("MTK_RAMTEST"):
+                if os.environ.get("MTK_RAMTEST"):
+                    # SPFT MemoryTestCommand.cpp:81-113: перед RAM-тестом сверяется
+                    # memory-detection (m_ext_ram_ret/type/size) — EnableDRAM
+                    # дотягивается при S_DONE!=ext_ram_ret, тест SKIP-ается при
+                    # HW_RAM_UNKNOWN. Здесь: GET_RAM_INFO (есть в таблице stage1,
+                    # FINDINGS.md г) после ЛЮБОГО пути включения DRAM — и из
+                    # прямого send_emi, и из поиска preloader по CID.
+                    sram, dram = self.get_ram_info()
+                    if sram is None or dram is None:
+                        # GET_RAM_INFO отвергнут/не распознан — не блокируем тест
+                        self.warning("GET_RAM_INFO unavailable at stage1, "
+                                     "running RAM test anyway")
+                    elif dram.type == 0 or dram.size == 0:
+                        self.warning("RAM test skipped: external DRAM was not "
+                                     "detected (SPFT: SKIP! External RAM was not "
+                                     "detected!)")
+                    else:
+                        self.info(f"Memory detection: SRAM type={sram.type} "
+                                  f"size={hex(sram.size)}; DRAM base="
+                                  f"{hex(dram.base_address)} size={hex(dram.size)}")
                         if not self.cmd_ram_test(test_method=1, pattern=0xA5A5A5A5):
                             self.error("RAM test requested and failed.")
                             return False
