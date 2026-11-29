@@ -273,7 +273,7 @@ class DAXFlash(metaclass=LogBase):
                 self.error(f"Error on sending emi: {self.eh.status(status)}")
         return False
 
-    def cmd_ram_test(self, start_addr=0, length=0xA00000,
+    def cmd_ram_test(self, start_addr=0, length=0,
                      test_method=1, pattern=0xA5A5A5A5, device=3, io=2,
         display=True, maxtimeout=300000):
         """CTRL_RAM_TEST (0x0E0002) — встроенный memory-test stage1 V5 XFLASH DA.
@@ -297,22 +297,37 @@ class DAXFlash(metaclass=LogBase):
         DA-стороны (handler читает ровно 56 байт: ctx->recv(buf,&56)):
           +0x00 u32 0 (storage), +0x04 u32 0 (section),
           +0x08 u64 start, +0x10 u64 size, +0x18..+0x38 нули.
-        ВАЖНО: start — это СМЕЩЕНИЕ от базы DRAM 0x40000000, а не абсолютный
-        адрес: тестовая функция DA (0x217D6C) сама прибавляет 0x40000000
-        (adds.w r2, r6, #0x40000000 @0x217DC8) и валидирует start+size против
-        лимита DRAM из [0x119160]. SPFT для new-arch чипов зовёт тест только в
-        auto-режиме с addr=0/len=0 (MemoryTestWidget.cpp:
-        "for new arch chip, only support dram flip test", addr=0; len режется
-        до 0xA00000 на вызов и итерируется). Прошлый прогон с абсолютным
-        0x40000000 уводил тест на 0x80000000 и валил DA (USBError(5) на чтении).
+        Addendum RE раунд 3 (дизасм 6785_stage1_full.bin, /tmp/da-re-6785):
+        валидация НЕ при чём — лимит [0x119160] к этому моменту = 0x180000000
+        (его же отдаёт GET_RAM_INFO из той же структуры 0x119138), старт=0
+        проходит. DA умирает ВНУТРИ цикла записи: тест (0x217D6C) считает
+        abs = (start/0xC0000000)*0xC0000000 + 0x40000000 и гоняет
+        fill+memcmp по 16МБ чанкам (0x217cb4) с SCTRL-операциями кеша/MMU
+        (0x201080→0x200EE4 op28, 0x201090 = SCTLR|=1) — при этом GET_RAM_INFO
+        этого же DA сообщает базу DRAM 0x400000000 (qword [0x119138+0x20]),
+        т.е. хардкод +0x40000000 легаси-теста не совпадает с окном DRAM,
+        которое DA сам рапортует для 6785: записи уходят мимо DRAM → data
+        abort → смерть DA до первого исходящего фрейма (EIO на чтении).
+        SPFT это знает: на new-arch чипах он зовёт тест ТОЛЬКО с addr=0 и
+        len=0 ("for new arch chip, only support dram flip test",
+        MemoryTestWidget.cpp). При len=0 цикл заполнения (0x217cce: cmp
+        r3,fp; beq 0x217ce8) и сравнение (0x217c3c: cmp r2,r6; beq ret 0)
+        выполняют НОЛЬ обращений к памяти — идут только uidivmod (0x200970)
+        и легальная SCTRL-операция; тест завершается через путь 0x217d46.
+        Поэтому дефолт — length=0 (SPFT new-arch режим); прогон с len>0
+        на этом DA = гарантированный EIO.
         test_method/pattern/device/io в провод не идут (DA игнорирует) —
         оставлены в сигнатуре для совместимости вызовов.
         Включается env-флагом MTK_RAMTEST (не влияет на обычные сессии).
         """
         if display:
             self.info(f"RAM test: offset={hex(start_addr)} len={hex(length)} "
-                      f"(abs={hex(0x40000000 + start_addr)})")
+                      f"(abs={hex(0x40000000 + start_addr)})"
+                      + ("" if length else " [no-write mode, SPFT new-arch]"))
         # SPFT: memset 0x38; [0]=0; [8]=start; [0x10]=size — остальное нули.
+        # length=0 — единственный безопасный режим на этом DA: цикл записи
+        # теста (0x217cb4) при size=0 не делает ни одного обращения к памяти
+        # (см. docstring), len>0 = data abort и EIO.
         arg = pack("<IIQQ32x", 0, 0, start_addr, length)
         status = [0]
         # Рукопожатие DEVICE_CTRL вручную (идентично SPFT device_control):
@@ -357,9 +372,11 @@ class DAXFlash(metaclass=LogBase):
                         pass
                 self.ack(rstatus=False)
                 continue
-            # Флоу-фрейм длиной >4 — дамп лог-буфера теста (0x200) через
-            # ctx->send; финальный результат — только 4-байтный флоу-фрейм.
-            if dlen > 4:
+            # Не-результатный флоу-фрейм — дамп лог-буфера теста (0x200) через
+            # ctx->send; возможен и dlen==0 (len=0-режим: тест выходит через
+            # 0x217d46, не заполняя буфер). Финальный результат — ТОЛЬКО
+            # 4-байтный флоу-фрейм.
+            if dlen != 4:
                 if display and data:
                     self.info("DA log: " + data.decode(errors="replace").strip())
                 continue
