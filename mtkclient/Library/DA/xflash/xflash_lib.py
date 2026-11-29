@@ -296,8 +296,25 @@ class DAXFlash(metaclass=LogBase):
                       f"device={device} io={io} method={test_method} pattern={hex(pattern)}")
         arg = pack("<I4xQQIII20x", device, start_addr, length, io, test_method, pattern)
         status = [0]
-        if not self.send_devctrl(self.cmd.CTRL_RAM_TEST, param=arg, status=status):
+        # Рукопожатие DEVICE_CTRL вручную: send_param оборачивает параметр в
+        # пактет-фрейминг, а DA ждёт СЫРОЙ фрейм [MAGIC, FLOW, len]+arg.
+        if not self.xsend(self.cmd.DEVICE_CTRL):
+            self.error("RAM test: DEVICE_CTRL send failed")
+            return False
+        status[0] = self.status()
+        if status[0] != 0:
+            self.error(f"RAM test: DEVICE_CTRL rejected: {self.eh.status(status[0])}")
+            return False
+        if not self.xsend(self.cmd.CTRL_RAM_TEST):
+            self.error("RAM test: CTRL_RAM_TEST send failed")
+            return False
+        status[0] = self.status()
+        if status[0] != 0:
             self.error(f"RAM test rejected by DA: {self.eh.status(status[0])}")
+            return False
+        pkt = pack("<III", self.cmd.MAGIC, self.data_type.DT_PROTOCOL_FLOW, len(arg))
+        if not (self.usbwrite(pkt) and self.usbwrite(arg)):
+            self.error("RAM test: failed to send argument struct")
             return False
         while True:
             hdr = self.usbread(4 + 4 + 4, maxtimeout=maxtimeout)
