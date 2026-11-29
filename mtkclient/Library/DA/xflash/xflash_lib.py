@@ -279,9 +279,12 @@ class DAXFlash(metaclass=LogBase):
 
         Команда существует ТОЛЬКО в фазе stage1 (до boot_to stage2); вызывается
         между send_emi() ("DRAM setup passed") и прыжком в stage2.
-        Аргументы (56 байт, реконструкция по дизасму handler 0x244D):
-          +0x00 u8 test_items, +0x04 u32 pattern, +0x08 u64 start_addr,
-          +0x10 u64 length, +0x18 32 нулевых байта.
+        Аргументы (56 байт) = FlashTool_MemoryTest_Arg из SPFT (flashtool_api.h):
+          +0x00 u32 m_memory_device (HW_MemoryType_E: 3=EXT_DRAM)
+          +0x08 u64 m_start_addr, +0x10 u64 m_size
+          +0x18 u32 m_memory_io (2=32BIT), +0x1C u32 m_test_method
+          (1=PATTERN_TEST, 2=INC_DEC), +0x20 u32 m_test_pattern
+          +0x24 хвост: колбэки/stopflag (хост-сайд, в DA нули).
         DA тестирует write/compare по 16 МБ чанкам; 0 в финальном статусе = PASS.
         Включается env-флагом MTK_RAMTEST (не влияет на обычные сессии).
         """
@@ -290,7 +293,7 @@ class DAXFlash(metaclass=LogBase):
             if status == 0:
                 if display:
                     self.info(f"RAM test: addr={hex(start_addr)} len={hex(length)}")
-                arg = pack("<B3xIQQ32x", test_items & 0xFF, pattern, start_addr, length)
+                arg = pack("<I4xQQIII20x", 3, start_addr, length, 2, test_items, pattern)
                 pkt = pack("<III", self.cmd.MAGIC, self.data_type.DT_PROTOCOL_FLOW, len(arg))
                 if not (self.usbwrite(pkt) and self.usbwrite(arg)):
                     self.error("RAM test: failed to send argument struct")
@@ -1206,7 +1209,7 @@ class DAXFlash(metaclass=LogBase):
                         return False
                     self.info("Sending emi data succeeded.")
                     if os.environ.get("MTK_RAMTEST"):
-                        if not self.cmd_ram_test():
+                        if not self.cmd_ram_test(test_items=1, pattern=0xA5A5A5A5):
                             self.error("RAM test requested and failed.")
                             return False
             elif connagent == b"preloader":
