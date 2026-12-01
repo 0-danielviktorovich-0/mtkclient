@@ -171,6 +171,7 @@ _TRANSLATIONS = {
         "Skip wdt init": "Пропустить инициализацию wdt",
         "Enforce crash if device is in pl mode": "Форсировать crash, если устройство в режиме pl",
         "Use app id (hexstring)": "Использовать app id (hex-строка)",
+        "Continue after DA upload checksum mismatch (DANGER: may flash a corrupt image)": "Продолжить после несовпадения чек-суммы загруженного DA (ОПАСНО: может прошить повреждённый образ)",
         # ================= CLI: GPT / partition options =================
         "Set default sector size": "Задать размер сектора по умолчанию",
         "Set GPT entry count": "Задать число записей GPT",
