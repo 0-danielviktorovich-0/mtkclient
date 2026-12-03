@@ -1401,7 +1401,7 @@ class DaHandler(metaclass=LogBase):
             if subcmd is None:
                 print(
                     "Available da cmds are: [peek, poke, generatekeys, seccfg, rpmb, meta, "
-                    "memdump, efuse, dumpbrom, vbmeta, ramtest, dram-repair, cert]")
+                    "memdump, efuse, dumpbrom, vbmeta, ramtest, dram-repair, dramscan, cert]")
                 return
             if subcmd == "peek":
                 addr = getint(args.address)
@@ -1627,6 +1627,18 @@ class DaHandler(metaclass=LogBase):
                 mtk.daloader.dram_repair(param_file=args.file,
                                          mem_offset=getint(args.offset),
                                          mem_length=getint(args.length))
+            elif subcmd == "dramscan":
+                # Host-side DRAM cell test over DA memread/memwrite primitives:
+                # documented fallback for the DA-side RAM-test (legacy 0xFE /
+                # xml CMD:RAM-TEST) on DAs without it. Writes are volatile
+                # DRAM only; no flash primitive is used.
+                res = mtk.daloader.dramscan(start=args.start, length=args.length,
+                                            pattern=args.pattern, chunk=args.chunk)
+                if res.status == "PASS":
+                    print(f"DRAM scan PASS: {hex(res.tested)} bytes verified in "
+                          f"{res.chunks_done} chunks.")
+                else:
+                    print(f"DRAM scan {res}")
             elif subcmd == "cert":
                 # SPFT V6 CMD:WRITE-PRIVATE-CERT, xml DA only
                 if args.cert_subcmd == "download":

@@ -345,6 +345,21 @@ def main():
     da_dramrepair.add_argument('--offset', type=str, default="0x10000", help="Memory offset (hex)")
     da_dramrepair.add_argument('--length', type=str, default="0x1000", help="Memory length (hex)")
 
+    da_dramscan = da_subs.add_parser("dramscan", parents=[base],
+                                     help="Host-side DRAM cell test over DA memory access "
+                                          "(fallback for the DA RAM-test)")
+    da_dramscan.add_argument('--start', type=str, default=None,
+                             help="Start address (hex), default DRAM base (0x40000000)")
+    da_dramscan.add_argument('--length', type=str, default=None,
+                             help="Length to test (hex), default first 64MB")
+    da_dramscan.add_argument('--pattern', type=str, default="both",
+                             choices=["both", "walking", "fixed"],
+                             help="Test pattern: both = fixed 0x55AA + inversion + walking-bit "
+                                  "(default), walking = walking-bit, fixed = fixed pattern "
+                                  "with inversion")
+    da_dramscan.add_argument('--chunk', type=str, default="0x1000",
+                             help="Chunk size (hex), default 0x1000")
+
     da_cert = da_subs.add_parser("cert", parents=[base], help="Private cert tools (xml DA)")
     da_cert_subs = da_cert.add_subparsers(dest="cert_subcmd", required=True,
                                           metavar="cert_command")
